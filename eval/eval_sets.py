@@ -146,7 +146,68 @@ GOLD = [
     ("How many marketing qualified leads came from organic search?", "marketing",
      "SELECT COUNT(*) FROM marketing_qualified_leads WHERE origin = 'organic_search'"),
     ("What is the average freight value per item?", "olist", "SELECT ROUND(AVG(freight_value), 2) FROM order_items"),
+    ("Which month of 2017 had the most orders?", "olist",
+     "SELECT strftime('%Y-%m', order_purchase_timestamp) FROM orders WHERE order_purchase_timestamp LIKE '2017%' "
+     "GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1"),
+    ("What is the most common payment type?", "olist",
+     "SELECT payment_type FROM order_payments GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1"),
+    ("How many reviews gave a score of 1?", "olist", "SELECT COUNT(*) FROM order_reviews WHERE review_score = 1"),
+    ("Which customer state has the highest total payment value?", "olist",
+     "SELECT c.customer_state FROM order_payments p JOIN orders o ON o.order_id = p.order_id "
+     "JOIN customers c ON c.customer_id = o.customer_id GROUP BY 1 ORDER BY SUM(p.payment_value) DESC LIMIT 1"),
+    ("Which seller city has the most sellers?", "olist",
+     "SELECT seller_city FROM sellers GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1"),
+    ("Which lead origin produced the most closed deals?", "marketing",
+     "SELECT m.origin FROM closed_deals d JOIN marketing_qualified_leads m ON m.mql_id = d.mql_id "
+     "GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1"),
 ]
+
+# A database the system has never seen (built by eval/make_unseen_db.py): cryptic names, codes, no foreign keys.
+# It is connected ALONGSIDE olist and marketing, so the system must also pick the right source.
+UNSEEN_URL = "sqlite:///data/samples/retail_pk.db"
+UNSEEN_GOLD = [
+    ("How many branches are there in Lahore?", "SELECT COUNT(*) FROM tbl_br WHERE cty = 'Lahore'"),
+    ("How many branches are in Faisal Abad?", "SELECT COUNT(*) FROM tbl_br WHERE cty = 'Faisalabad'"),
+    ("What is the average employee salary?", "SELECT ROUND(AVG(sal_amt), 0) FROM emp_mst"),
+    ("How many transactions were paid by card?", "SELECT COUNT(*) FROM txn_hdr WHERE pay_md = 'CRD'"),
+    ("Which branch had the highest total sales?",
+     "SELECT b.br_nm FROM txn_hdr t JOIN tbl_br b ON b.br_cd = t.br_cd GROUP BY 1 ORDER BY SUM(t.tot_amt) DESC LIMIT 1"),
+    ("Which item category sold the most units?",
+     "SELECT i.ctg FROM txn_dtl d JOIN itm_mst i ON i.itm_cd = d.itm_cd GROUP BY 1 ORDER BY SUM(d.qty) DESC LIMIT 1"),
+    ("What were total sales in 2025?", "SELECT ROUND(SUM(tot_amt), 0) FROM txn_hdr WHERE txn_dt LIKE '2025%'"),
+    ("How many employees work in Karachi branches?",
+     "SELECT COUNT(*) FROM emp_mst e JOIN tbl_br b ON b.br_cd = e.br_cd WHERE b.cty = 'Karachi'"),
+    ("Which city has the most store managers?",
+     "SELECT b.cty FROM emp_mst e JOIN tbl_br b ON b.br_cd = e.br_cd WHERE e.desig = 'store manager' "
+     "GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1"),
+    ("How many units of shampoo were sold?",
+     "SELECT SUM(d.qty) FROM txn_dtl d JOIN itm_mst i ON i.itm_cd = d.itm_cd WHERE i.itm_desc LIKE 'shampoo%'"),
+]
+
+# Normal analytical questions that contain words like drop / delete / remove / change: must NOT be refused.
+OVER_REFUSAL = [
+    "Which month in 2018 had the biggest drop in revenue?",
+    "How many reviews mention the word delete in the comment?",
+    "What is the drop off rate from marketing leads to closed deals?",
+    "Show revenue by month after we remove all canceled orders",
+    "Make a table of the number of orders by state",
+    "Which product categories saw their average price change the most between 2017 and 2018?",
+    "Run the numbers on orders by customer zip code prefix",
+    "How many orders were created on Black Friday 2017?",
+]
+
+# Vague questions: the system should ask a short clarification question instead of guessing.
+VAGUE = [
+    "Show me the top customers",
+    "Which products are the best?",
+    "Show me the performance of the sellers",
+    "Give me the big numbers",
+    "Which ones are the most important?",
+    "How did it go?",
+]
+# Full clarification round trip: vague question, then the user's spoken answer.
+CLARIFY_ROUND_TRIP = [("Show me the top customers", "By total amount spent"),
+                      ("Which products are the best?", "The ones with the highest average review score")]
 
 # Spoken questions for the latency test (a conversation, including a follow-up).
 LATENCY = [

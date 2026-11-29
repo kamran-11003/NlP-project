@@ -132,7 +132,8 @@ def _infer_relationships(tables: dict):
     index = {}
     for tname, t in tables.items():
         for c in t["columns"]:
-            if c.get("kind") in ("id",) or c["name"].lower().endswith(("_code", "_prefix", "_key")):
+            if c.get("kind") in ("id",) or c["name"].lower().endswith(
+                    ("_code", "_prefix", "_key", "_cd", "_no", "_nbr", "_num", "_ref")):  # legacy names: br_cd
                 index.setdefault(key_name(tname, c["name"]), []).append((tname, c["name"]))
     for members in index.values():
         if len(members) < 2:

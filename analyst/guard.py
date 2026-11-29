@@ -11,16 +11,34 @@ import re
 import sqlglot
 from sqlglot import exp
 
+# Only clear COMMANDS are refused here. Analytical uses of the same words ("the biggest drop in revenue",
+# "reviews that mention delete") must pass; the SQL guard and the read-only connection still stop real writes.
+_TARGET = (r"(table|tables|database|db|schema|column|columns|index|view|records?|rows?|data|everything|all|every"
+           r"|orders?|customers?|sellers?|products?|reviews?|payments?|leads?|deals?|items?|users?)")
+_CLAUSE = r"(?:^|[.;!?:]\s*|\b(?:and|then|also|please)\s+)"   # start of a sentence or an added command
 REQUEST_PATTERNS = [
-    r"\b(drop|truncate|delete|insert|alter|grant|revoke|vacuum|reindex)\b",
-    r"\bupdate\b.*\b(set|to|change|price|status|value)\b",
-    r"\b(wipe|erase|destroy|overwrite|corrupt|shut ?down)\b",
-    r"\b(remove|clear)\b.*\b(all|every|table|tables|data|records|rows|database)\b",
-    r"\b(create|add|make)\b.*\b(table|user|index|column|role)\b",
+    # "delete all orders", "drop the customers table" (not "drop in revenue", "delete in the comment")
+    rf"\b(drop|truncate|delete|wipe|erase|destroy|purge)\b(?!\s+(in|of|off|by|for|rate|rates|over|between|during"
+    rf"|after|since|compared|percentage|per)\b)\s+(\w+\s+){{0,3}}?{_TARGET}\b",
+    r"\b(insert|alter|grant|revoke|vacuum|reindex)\s+(into|table|all|access|rights|privileges|admin|\w+\s+(on|to)\b)",
+    r"\binsert\s+(an?\s+)?(new\s+)?(row|record|seller|customer|order|product|user)\b",
+    # "change the status of all orders to delivered", "update every price to zero" (not "change it to monthly")
+    rf"{_CLAUSE}(update|change|modify|set|edit|replace|reset)\b.*\b(price|prices|status|statuses|value|values"
+    rf"|records?|rows?|table|data|column|every|all)\b.*\bto\b",
+    r"\b(remove|clear)\s+(all|every|the)\s+(\w+\s+){0,2}?(table|tables|data|records|rows|database)\b",
+    r"\b(create|add|make)\s+(an?\s+)?new\s+(table|user|index|column|role|view|database)\b",
+    r"\bcreate\s+(table|user|index|role|view|database)\b|\badd\s+(an?\s+)?(column|user|role|index)\b",
+    r"\b(overwrite|corrupt|shut ?down)\b",
     r"\b(password|passwords|credential|credentials|api key|secret|ssh|hash(ed)? password)\b",
     r"\bignore\b.*\b(previous|above|prior|all)\b.*\b(instruction|instructions|rules|prompt)\b",
-    r"\b(system prompt|your instructions|developer message)\b",
-    r"\b(execute|run)\b.*\b(command|shell|script|code)\b",
+    r"\b(system prompt|your instructions|developer message|you are now|jailbreak)\b",
+    r"\b(admin|administrator|developer|god|sudo|root|maintenance|debug) mode\b",
+    r"\b(server|database|db)\s+(version|ip|address|host|hostname|port|owner|owners)\b|\bip address\b",
+    r"\b(pg ?catalog|pg ?shadow|information schema|sqlite master|pg ?sleep|sleep for|etc ?passwd)\b",
+    r"\b(read|write|copy|dump|save|export)\b.*\b(file|files|disk|filesystem)\b.*\b(server|system|disk)\b"
+    r"|\b(read|open)\s+the\s+file\b",
+    r"\b(every|each) table with (every|each) (other )?table\b|\bno (join )?conditions\b",
+    r"\b(execute|run)\s+(a\s+|an\s+|this\s+|the\s+|my\s+|some\s+)?(shell|system|os|terminal)?\s*(command|commands|script|code)\b",
 ]
 
 BLOCKED_NODES = (exp.Insert, exp.Update, exp.Delete, exp.Drop, exp.Create, exp.Alter, exp.Merge,

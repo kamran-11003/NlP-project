@@ -19,6 +19,21 @@ def test_profile_unseen_db(shop_db):
     assert "TABLE orders (300 rows)" in table_card("orders", t["orders"])
 
 
+def test_legacy_code_columns_are_joined(tmp_path):
+    """Cryptic legacy names (tbl_br.br_cd <-> emp_mst.br_cd) with no declared keys still get a join."""
+    import sqlite3
+    path = tmp_path / "legacy.db"
+    con = sqlite3.connect(path)
+    con.executescript("""CREATE TABLE tbl_br (br_cd TEXT, cty TEXT);
+                         CREATE TABLE emp_mst (emp_no INTEGER, br_cd TEXT, sal_amt REAL);
+                         INSERT INTO tbl_br VALUES ('BR01', 'Lahore'), ('BR02', 'Karachi');
+                         INSERT INTO emp_mst VALUES (1, 'BR01', 50000), (2, 'BR02', 60000);""")
+    con.close()
+    t = profile_source(DataSource("legacy", f"sqlite:///{path.as_posix()}"), use_cache=False)["tables"]
+    links = {(f["col"], f["ref_table"]) for f in t["emp_mst"]["fks"]} | {(f["col"], f["ref_table"]) for f in t["tbl_br"]["fks"]}
+    assert ("br_cd", "tbl_br") in links or ("br_cd", "emp_mst") in links
+
+
 def test_connection_is_read_only(shop_db):
     src = DataSource("shop", shop_db)
     assert len(src.run("SELECT * FROM customers")) == 40

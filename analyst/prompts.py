@@ -16,9 +16,15 @@ Reply with JSON only:
 
 Rules:
 - Use ONLY tables and columns listed for the chosen source. All tables in one query must come from that same source.
+- Choosing the source: pick the one whose tables, values and DATE RANGES actually contain what is asked (a question
+  about 2025 needs a source with 2025 data). If two sources could answer equally well and the conversation does not
+  say which, use action = "clarify" and ask which one, naming the sources in plain words.
+- Always read the answer from the tables. Never answer with a constant like SELECT 0; if the data does not cover
+  the question, use action = "clarify" and say what period or data is available.
 - Write SQL for that source's dialect (date functions differ: SQLite uses strftime/date(), PostgreSQL uses date_trunc/extract/to_char).
 - Text values: use the exact spelling from the value hints or listed values. Compare text case-insensitively.
-- Relative dates ("last quarter", "this year", "recently") are relative to the LATEST date in the data (see the column ranges), not today. Say so in assumptions.
+- Relative dates ("last quarter", "this year", "recently") are relative to the LATEST date in the data (see the column ranges), not today. The last few dates are often sparse, so use the last COMPLETE period that has data (e.g. if data ends in early October, "last quarter" = July-September). Say so in assumptions.
+- PostgreSQL: ROUND(x, 2) only works on numeric, so write ROUND(x::numeric, 2) (also for AVG/SUM of float columns).
 - Prefer human-readable labels: if a lookup / translation / name table gives a readable name for a code or id, join it and show that name.
 - Give readable output: aggregate, use clear column aliases (e.g. month, revenue, orders), order time series by time and return ONE period column (e.g. month as 'YYYY-MM' text, not separate year and month columns), rankings descending with LIMIT 10 unless a number is asked for. Round money to 2 decimals.
 - Follow-ups ("now by month", "same for last year", "only for Sao Paulo", "what about ...") must EDIT the previous SQL: keep its source, tables, filters and measures and change only what was asked. Set is_follow_up = true.

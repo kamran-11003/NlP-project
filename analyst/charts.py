@@ -59,8 +59,8 @@ def choose_chart(df: pd.DataFrame) -> dict:
     time = next((c for c in df.columns if _is_time(df, c)), None)
     nums = [c for c in nums if c != time]
     cats = [c for c in df.columns if c not in nums and c != time]
-    if len(df) == 1 and nums and not time:
-        return {"kind": "metric", "y": nums[:3], "label": cats[0] if cats else None}
+    if len(df) == 1 and nums:   # one row (also "2025 | 80.4M"): a metric, not a one-point line
+        return {"kind": "metric", "y": nums[:3], "label": (cats or [time])[0] if (cats or time) else None}
     if time and nums:
         color = cats[0] if cats else None   # one line per category (top 8 by total are drawn)
         return {"kind": "line", "x": time, "y": nums[:1] if color else nums[:3], "color": color}

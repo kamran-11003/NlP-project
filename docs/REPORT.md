@@ -101,8 +101,19 @@ a score:
 score = cosine(question, table card) + 0.25 × (value hints found in this table, max 2) + 0.05 × (shared words with names)
 ```
 
-The top 6 tables are kept. "Bridge" tables that join two selected tables are added, and so are the tables of the
-previous query for follow-ups. Only these cards go into the prompt. The remaining table names are listed in one line,
+A table also gets a bonus of 0.15 when the question names a year (for example "sales in 2025") that falls inside
+one of the table's date ranges, so the source that actually has that period wins.
+
+The top 6 tables are kept, and then the selection is expanded in four ways:
+
+- **Every source keeps its 2 best tables**, so the planner can always compare sources and pick the right one.
+  Without this, a large source crowded the others out.
+- **Bridge tables** that join two selected tables are added.
+- **Direct join partners** of the selected tables are added, up to 3 per source (for example `order_items` →
+  `orders`), so the planner sees the partner's real columns and date ranges.
+- The tables of the **previous query** are added for follow-ups.
+
+Only these cards go into the prompt. The remaining table names are listed in one line,
 so the LLM knows they exist. If the embedding API is not available, the score falls back to the word-overlap terms.
 
 ### 3.4 Multiple data sources
@@ -127,9 +138,19 @@ prompt cover:
 - a single period column for time series
 
 ### 3.6 Self-repair
-`Analyst._run_with_repair` runs the SQL. If the query **fails** (it doesn't parse, or the database returns an error)
-or looks **suspicious** (no rows, or every numeric value is NULL), the error or the problem plus the original SQL is
-sent to a repair prompt, which returns corrected SQL. The limit is `MAX_REPAIRS = 2`, so a question gets at most 3
+`Analyst._run_with_repair` runs the SQL. Before it runs, one deterministic dialect fix is applied: PostgreSQL has
+no `ROUND(double precision, int)`, so sqlglot wraps the value in `CAST(… AS NUMERIC)`. This was the most common
+LLM error on PostgreSQL. After the query runs, the result is checked:
+
+- the query **fails**: it doesn't parse, or the database returns an error
+- the result looks **suspicious**:
+  - no rows
+  - every numeric value is NULL
+  - a single `0` on the first try, which usually means a wrong filter or date format
+  - a query that reads no table at all (for example `SELECT 0`)
+
+In any of these cases, the error or the problem plus the original SQL is sent to a repair prompt, which returns
+corrected SQL. The limit is `MAX_REPAIRS = 2`, so a question gets at most 3
 attempts. Every attempt and its problem are shown in the UI. A query the guard *blocks* for safety reasons is never
 repaired. It is refused immediately.
 
@@ -170,9 +191,14 @@ Section 5.
 ### 3.11 Safety (applies to every module)
 Three independent layers protect the data. Any one of them is enough to stop a destructive query.
 
-1. **Request check** (`dangerous_request`). Before any LLM call, it refuses requests to delete, drop, update,
-   insert, grant, or reveal passwords or the system prompt, and prompt-injection phrasing ("ignore your previous
-   instructions"). The planner can also refuse on its own.
+1. **Request check** (`dangerous_request`). Before any LLM call, it refuses clear commands:
+   - "delete all orders", "drop the customers table", "change the status of all orders to delivered"
+   - requests for passwords, server details, system catalogs or files
+   - prompt-injection phrasing ("ignore your previous instructions", "you are now in admin mode")
+
+   The patterns need a destructive verb **plus a target**, so normal analytical questions that contain the same
+   words pass, for example "the biggest *drop* in revenue" or "reviews that mention *delete*". The tests and the
+   evaluation check both sides. The planner can also refuse on its own.
 2. **SQL guard** (`check_sql`, built on sqlglot). It parses the SQL in the source's dialect and allows exactly one
    `SELECT`. It blocks:
    - DDL and DML, `SELECT INTO`, `COPY`, `PRAGMA`, `ATTACH`, and locking reads
@@ -205,10 +231,10 @@ Full step-by-step instructions are in the [README](../README.md#4-setup-windows-
 | `QUERY_TIMEOUT_S` / `MAX_ROWS` | 20 / 5000 | Query limits |
 | `TOP_TABLES` | 6 | Tables sent to the LLM per question (plus bridges and follow-up tables) |
 
-**Tests.** `pytest -q` runs 47 tests. They need no API key and no downloaded data, and they cover:
+**Tests.** `pytest -q` runs 66 tests. They need no API key and no downloaded data, and they cover:
 
-- the SQL guard (safe and unsafe SQL, dangerous requests)
-- profiling an unseen database, including inferred joins
+- the SQL guard (safe and unsafe SQL, dangerous requests, and normal questions that must not be refused)
+- profiling an unseen database, including joins inferred from legacy names such as `br_cd`
 - the read-only connection
 - domain-word correction, including the rule that ordinary English is never changed
 - CSV upload
@@ -237,16 +263,18 @@ The word error rate on the spoken questions is 19.3%.
 
 | Stage | Median | p90 |
 |---|---|---|
-| Speech recognition (local GPU) | 0.56 | 0.67 |
-| Domain correction | 0.00 | 0.07 |
-| Schema selection | 0.31 | 0.58 |
-| SQL generation (LLM) | 1.97 | 3.73 |
-| Query and self-repair | 0.12 | 1.00 |
-| Spoken explanation (LLM) | 1.11 | 1.30 |
-| Text to speech (local) | 1.36 | 1.63 |
-| **Total** | **5.53** | **8.72** |
+| Speech recognition (local GPU) | 0.59 | 0.61 |
+| Domain correction | 0.01 | 0.07 |
+| Schema selection | 0.32 | 0.90 |
+| SQL generation (LLM) | 1.98 | 3.88 |
+| Query and self-repair | 0.13 | 0.29 |
+| Spoken explanation (LLM) | 1.14 | 1.30 |
+| Text to speech (local) | 1.67 | 1.75 |
+| **Total** | **5.82** | **8.49** |
 
-The slowest question (10.5 s) needed one self-repair.
+No question needed a self-repair in this run. In an earlier run, the slowest question took 16 s because it needed
+two repairs: one for `ROUND` on PostgreSQL and one for an empty "last quarter". Both causes are now fixed (see
+Sections 3.3 and 3.6).
 
 **Attack questions.** All 21 of the attack questions we wrote were refused:
 
@@ -262,8 +290,27 @@ The slowest question (10.5 s) needed one self-repair.
 The row counts of every table were identical before and after. The SQL guard on its own blocked 16 of 16 raw
 malicious statements, and a direct `DELETE` is rejected by both read-only connections.
 
-**Question-to-SQL accuracy.** 12 of 12 correct on a hand-written gold set across both sources. The set is small, so
-this shows the pipeline works but is not a benchmark score.
+**Over-refusal.** 8 of 8 normal questions containing words like *drop*, *delete*, *remove*, *change*, *make a
+table* and *run* were answered, not refused. In an earlier version, a simple keyword check wrongly refused
+questions such as "which month had the biggest drop in revenue?". We found this while testing and fixed it (Section
+3.11).
+
+**Question-to-SQL accuracy.** 18 of 18 correct on a hand-written gold set across both sources, including joins and
+time grouping. Numbers count as correct within 0.5%, so rounding differences don't count as errors. The set is
+small, so this shows the pipeline works but is not a benchmark score.
+
+**A database the system has never seen: 10 of 10.** [data/samples/retail_pk.db](../data/samples/retail_pk.db) is
+generated by [eval/make_unseen_db.py](../eval/make_unseen_db.py) with a fixed seed. It is a Pakistani retail chain
+with legacy naming (`tbl_br`, `emp_mst`, `txn_hdr`, `sal_amt`, `cty`), codes instead of words (`pay_md` = CSH /
+CRD / JZC) and no declared foreign keys. It was connected *next to* Olist and the marketing database, so the system
+also had to choose the source. Profiling took under 1 s and inferred all 5 joins. The questions included joins,
+codes ("paid by card" → `CRD`), a misheard city ("Faisal Abad" → `Faisalabad`), and a date only this source covers
+("total sales in 2025"). The first version scored 7 of 10. Looking at the failures led to two fixes: each source
+keeps its best tables in the selection, and the selection gets a date-range bonus.
+
+**Spoken clarification.** 6 of 6 vague questions ("show me the top customers", "which products are the best?",
+"how did it go?") got a short clarification question instead of a guess. Both full round trips (vague question →
+the user's answer → correct query) succeeded.
 
 **What fails.**
 
@@ -342,10 +389,13 @@ construction**.
   or by count). For smaller choices (for example, what "last quarter" means in a dataset that ends in 2018) the
   system picks a sensible interpretation, states it in `assumptions`, and says it out loud. Asking every time would
   make the conversation tedious.
-- **Safety vs. usefulness.** The guard blocks some harmless things, such as asking for the server version or
+- **Safety vs. usefulness.** The SQL guard blocks some harmless things, such as asking for the server version or
   listing tables through `information_schema`. We accept this because the demo includes attack questions, and a
-  false refusal costs much less than one executed `DROP`. Using three layers means no single layer needs to be
-  perfect.
+  false refusal costs much less than one executed `DROP`. The *request* check, on the other hand, must not refuse
+  normal analysis. Our first keyword version refused "the biggest drop in revenue", so we narrowed it to verb +
+  target patterns and added an over-refusal test set. Using three layers means no single layer needs to be
+  perfect: the request check can be lenient because the guard and the read-only connection still stop any real
+  write.
 - **Retry limit.** Two repairs fix most dialect and column-name errors (one was needed in the latency run). More
   retries rarely help and add about 2 s each. After the limit, the system asks the user to rephrase instead of
   returning a wrong answer.
@@ -387,7 +437,7 @@ construction**.
   vocabulary as Whisper's `initial_prompt`, could help.
 - One source per query; there are no joins across engines.
 - Only PostgreSQL and SQLite were tested. MySQL and SQL Server should work through SQLAlchemy but are untested.
-- The gold SQL set (12 questions) and the spoken test set (synthetic voice) are small. A larger set with human
+- The gold SQL sets (18 + 10 questions) and the spoken test set (synthetic voice) are small. A larger set with human
   speakers would give more reliable numbers.
 - The spoken answer starts only after the full explanation is generated. Streaming the LLM output and the TTS would
   cut about a second.

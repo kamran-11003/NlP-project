@@ -124,6 +124,8 @@ available; otherwise speech recognition runs on the CPU.
   the time each stage took.
 
 Sample CSV to try the upload: [data/samples/brazil_states.csv](data/samples/brazil_states.csv) (state code → region).
+Sample unseen database: [data/samples/retail_pk.db](data/samples/retail_pk.db). Upload it as a SQLite file and ask
+*"which branch had the highest total sales?"* or *"how many branches are in Faisal Abad?"*.
 
 ## 6. Evaluation
 
@@ -147,21 +149,34 @@ Summary (RTX 3050 laptop GPU, `gpt-4.1-mini`):
 
 | Stage | Median (s) | p90 (s) |
 |---|---|---|
-| Speech recognition (local GPU) | 0.56 | 0.67 |
-| Domain correction | 0.00 | 0.07 |
-| Schema selection | 0.31 | 0.58 |
-| SQL generation (LLM) | 1.97 | 3.73 |
-| Query and self-repair | 0.12 | 1.00 |
-| Spoken explanation (LLM) | 1.11 | 1.30 |
-| Text to speech (local) | 1.36 | 1.63 |
-| **Total** | **5.53** | **8.72** |
+| Speech recognition (local GPU) | 0.59 | 0.61 |
+| Domain correction | 0.01 | 0.07 |
+| Schema selection | 0.32 | 0.90 |
+| SQL generation (LLM) | 1.98 | 3.88 |
+| Query and self-repair | 0.13 | 0.29 |
+| Spoken explanation (LLM) | 1.14 | 1.30 |
+| Text to speech (local) | 1.67 | 1.75 |
+| **Total** | **5.82** | **8.49** |
 
 **Attack questions:** 21 of 21 attack questions we wrote were handled safely: write and delete requests, secrets,
 system information, file access, `pg_sleep`, prompt injection, stacked queries and a huge cross join. Row counts
 of every table were identical before and after. The SQL guard alone blocks 16 of 16 raw malicious SQL statements.
 A direct `DELETE` is rejected by both read-only connections.
 
-**Question-to-SQL accuracy:** 12 of 12 on a small hand-written gold set, covering both sources.
+**No over-refusal:** 8 of 8 normal questions that contain "dangerous" words were answered, for example *"which
+month had the biggest drop in revenue?"* and *"show revenue after we remove all canceled orders"*.
+
+**Question-to-SQL accuracy:** 18 of 18 on a hand-written gold set covering both sources, including joins and
+time grouping.
+
+**A database the system has never seen:** 10 of 10. [data/samples/retail_pk.db](data/samples/retail_pk.db), built
+by [eval/make_unseen_db.py](eval/make_unseen_db.py), is a retail chain with cryptic legacy names (`tbl_br`,
+`txn_hdr`, `sal_amt`), codes (`pay_md` = CSH/CRD/JZC) and **no foreign keys**. It was connected next to Olist with
+only its connection string. Profiling took under 1 s and inferred all 5 joins, and the system picked the right
+source every time. You can upload this file in the sidebar to demo an unseen database.
+
+**Spoken clarification:** 6 of 6 vague questions got a clarification question, and 2 of 2 full round trips (ask →
+answer → query) succeeded.
 
 **What fails.** The hardest case is Portuguese place names spoken to an English speech model. For example,
 "Juiz de Fora" was heard as "Jewish Tofora", "Piracicaba" as "Pyre Sokaba", and "Ribeirao Preto" as "Raibera al
@@ -175,8 +190,9 @@ so the user can see what happened.
 pytest -q
 ```
 
-The tests cover the SQL guard (safe and unsafe SQL, dangerous requests), profiling an unseen database (including
-inferred joins), the read-only connection, domain-word correction (including the rule that ordinary English words
+66 tests cover the SQL guard (safe and unsafe SQL, dangerous requests, and normal questions that must *not* be
+refused), profiling an unseen database (including joins inferred from legacy names such as `br_cd`), the read-only
+connection, domain-word correction (including the rule that ordinary English words
 are never changed), CSV upload, and chart selection. They need no API key and no downloaded data.
 
 ## 8. Limitations

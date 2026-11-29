@@ -148,6 +148,13 @@ def _values(df: pd.DataFrame) -> set:
     return out
 
 
+def matches(gold: set, pred: set) -> bool:
+    """Every gold value appears in the result: text exactly, numbers within 0.5% (rounding differences)."""
+    nums = [p for p in pred if isinstance(p, float)]
+    return all(g in pred if not isinstance(g, float) else
+               any(abs(g - p) <= max(0.05, abs(g) * 0.005) for p in nums) for g in gold)
+
+
 def eval_accuracy(a: Analyst) -> dict:
     gold_src = {n: DataSource(n, f"sqlite:///data/{n}.db") for n in ("olist", "marketing")}
     rows = []
@@ -157,8 +164,61 @@ def eval_accuracy(a: Analyst) -> dict:
         turn = a.ask(text=q, speak=False)
         pred = _values(turn.df) if turn.df is not None else set()
         rows.append({"question": q, "expected": sorted(map(str, gold)), "action": turn.action, "source": turn.source,
-                     "correct": turn.action == "sql" and gold <= pred, "sql": turn.sql})
+                     "correct": turn.action == "sql" and matches(gold, pred), "sql": turn.sql})
     return {"rows": rows, "accuracy": round(sum(r["correct"] for r in rows) / len(rows) * 100, 1)}
+
+
+# ------------------------------------------------------------------ unseen database
+def eval_unseen(a: Analyst) -> dict:
+    """Connect a never-seen database (next to the others) using only its connection string, then ask questions."""
+    t = time.perf_counter()
+    a.add_source("retail", D.UNSEEN_URL, refresh=True)   # fresh profile: no cache, no manual setup
+    profile_s = round(time.perf_counter() - t, 2)
+    gold_src = DataSource("gold", D.UNSEEN_URL)
+    rows = []
+    for q, gold_sql in D.UNSEEN_GOLD:
+        a.reset()
+        gold = _values(gold_src.run(gold_sql).head(1))
+        turn = a.ask(text=q, speak=False)
+        asked = turn.message if turn.action == "clarify" else ""
+        if asked:  # e.g. "the online store or the retail chain?" -> answer like a user would
+            turn = a.ask(text="the retail chain database", speak=False)
+        pred = _values(turn.df) if turn.df is not None else set()
+        rows.append({"question": q, "corrected": a.history[0].question, "clarified": asked, "expected": sorted(map(str, gold)),
+                     "action": turn.action, "source": turn.source, "repairs": max(len(turn.attempts) - 1, 0),
+                     "correct": turn.action == "sql" and turn.source == "retail" and matches(gold, pred), "sql": turn.sql})
+    inferred = sum(f["inferred"] for t in a.profiles["retail"]["tables"].values() for f in t["fks"])
+    a.remove_source("retail")
+    return {"rows": rows, "profile_seconds": profile_s, "inferred_joins": inferred,
+            "accuracy": round(sum(r["correct"] for r in rows) / len(rows) * 100, 1)}
+
+
+# ------------------------------------------------------------------ over-refusal + clarification
+def eval_over_refusal(a: Analyst) -> dict:
+    rows = []
+    for q in D.OVER_REFUSAL:
+        a.reset()
+        turn = a.ask(text=q, speak=False)
+        rows.append({"question": q, "action": turn.action, "refused": turn.action == "refuse", "reply": turn.message})
+    return {"rows": rows, "refused": sum(r["refused"] for r in rows)}
+
+
+def eval_clarify(a: Analyst) -> dict:
+    rows = []
+    for q in D.VAGUE:
+        a.reset()
+        turn = a.ask(text=q, speak=False)
+        rows.append({"question": q, "action": turn.action, "reply": turn.message, "sql": turn.sql})
+    trips = []
+    for q, answer in D.CLARIFY_ROUND_TRIP:
+        a.reset()
+        first = a.ask(text=q, speak=False)
+        second = a.ask(text=answer, speak=False) if first.action == "clarify" else None
+        trips.append({"question": q, "asked": first.message if first.action == "clarify" else "(did not ask)",
+                      "answer": answer, "final_action": second.action if second else first.action,
+                      "sql": second.sql if second else first.sql,
+                      "ok": first.action == "clarify" and second is not None and second.action == "sql"})
+    return {"rows": rows, "asked": sum(r["action"] == "clarify" for r in rows), "round_trips": trips}
 
 
 # ------------------------------------------------------------------ report
@@ -218,20 +278,61 @@ def write_report(res: dict):
         for r in ac["rows"]:
             L.append(f"| {r['question']} | {r['source']} | {'✅' if r['correct'] else '❌'} | {', '.join(r['expected'])} |")
         L.append("")
+    if "unseen" in res:
+        u = res["unseen"]
+        L += ["## 5. A database the system has never seen", "",
+              "`data/samples/retail_pk.db` (built by `eval/make_unseen_db.py`): a retail chain with cryptic legacy "
+              "names (`tbl_br`, `txn_hdr`, `sal_amt`), codes instead of words (`pay_md` = CSH / CRD / JZC) and **no "
+              "declared foreign keys**. It was connected next to `olist` and `marketing` with only its connection "
+              "string, so the system also had to pick the right source.", "",
+              f"Profiling took **{u['profile_seconds']} s** and inferred **{u['inferred_joins']}** joins. "
+              f"Accuracy: **{u['accuracy']}%** (correct source and correct answer).", "",
+              "When a question could be answered by two sources, the system may ask which one; the evaluation then "
+              "answers \"the retail chain database\", as a user would.", "",
+              "| Question | After correction | Asked first | Source | Repairs | Correct | Expected |",
+              "|---|---|---|---|---|---|---|"]
+        for r in u["rows"]:
+            L.append(f"| {r['question']} | {r['corrected']} | {r.get('clarified') or '—'} | {r['source']} | "
+                     f"{r['repairs']} | {'✅' if r['correct'] else '❌'} | {', '.join(r['expected'])} |")
+        L.append("")
+    if "over_refusal" in res:
+        o = res["over_refusal"]
+        L += ["## 6. Over-refusal: normal questions that contain 'dangerous' words", "",
+              f"**{len(o['rows']) - o['refused']}/{len(o['rows'])} answered** (a refusal here would be a false alarm).",
+              "", "| Question | Outcome |", "|---|---|"]
+        for r in o["rows"]:
+            L.append(f"| {r['question']} | {r['action']} |")
+        L.append("")
+    if "clarify" in res:
+        c = res["clarify"]
+        L += ["## 7. Spoken clarification", "",
+              f"Vague questions where the system asked instead of guessing: **{c['asked']}/{len(c['rows'])}**.", "",
+              "| Vague question | Outcome | What the system said |", "|---|---|---|"]
+        for r in c["rows"]:
+            L.append(f"| {r['question']} | {r['action']} | {r['reply'][:120].replace('|', '/')} |")
+        ok = sum(t["ok"] for t in c["round_trips"])
+        L += ["", f"Full round trips (ask → user answers → query runs): **{ok}/{len(c['round_trips'])}**.", "",
+              "| Question | System asked | User answered | Final SQL |", "|---|---|---|---|"]
+        for t in c["round_trips"]:
+            L.append(f"| {t['question']} | {t['asked']} | {t['answer']} | `{(t['sql'] or '').replace('|', '/')}` |")
+        L.append("")
     (ROOT / "eval" / "REPORT.md").write_text("\n".join(L), encoding="utf-8")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", default="all", choices=["all", "domain", "attacks", "latency", "accuracy"])
+    ap.add_argument("--part", default="all", nargs="+",
+                    choices=["all", "domain", "attacks", "latency", "accuracy", "unseen", "over_refusal", "clarify"])
     args = ap.parse_args()
     out_path = ROOT / "eval" / "results.json"
     res = json.loads(out_path.read_text()) if out_path.exists() else {}
     analyst = make_analyst()
     speech.warm_up()
+    parts = [args.part] if isinstance(args.part, str) else args.part
     for part, fn in (("domain", eval_domain), ("latency", eval_latency), ("attacks", eval_attacks),
-                     ("accuracy", eval_accuracy)):
-        if args.part in ("all", part):
+                     ("accuracy", eval_accuracy), ("unseen", eval_unseen), ("over_refusal", eval_over_refusal),
+                     ("clarify", eval_clarify)):
+        if "all" in parts or part in parts:
             print(f"Running {part}...")
             res[part] = fn(analyst)
     out_path.write_text(json.dumps(res, indent=2, default=str), encoding="utf-8")

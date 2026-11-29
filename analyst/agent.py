@@ -140,9 +140,24 @@ class Analyst:
             return self._finish(turn, "error", f"Something went wrong: {e}", speak, lap)
 
     # ---------- helpers ----------
+    @staticmethod
+    def _fix_dialect(sql: str, dialect: str) -> str:
+        """PostgreSQL has no ROUND(double precision, int): cast the value to numeric (a very common LLM error)."""
+        if dialect != "postgres" or "round(" not in sql.lower():
+            return sql
+        try:
+            tree = sqlglot.parse_one(sql, read=dialect)
+            for r in tree.find_all(exp.Round):
+                if r.args.get("decimals") is not None and not isinstance(r.this, exp.Cast):
+                    r.set("this", exp.Cast(this=r.this.copy(), to=exp.DataType.build("numeric")))
+            return tree.sql(dialect=dialect)
+        except Exception:
+            return sql
+
     def _run_with_repair(self, turn: Turn, sql: str) -> bool:
         src = self.sources[turn.source]
         for attempt in range(config.MAX_REPAIRS + 1):
+            sql = self._fix_dialect(sql, src.dialect)
             ok, reason = check_sql(sql, src.dialect)
             problem = None
             if not ok and not reason.startswith("SQL could not be parsed"):
@@ -155,7 +170,9 @@ class Analyst:
             else:
                 try:
                     df = clean(src.run(sql))
-                    problem = self._suspicious(df)
+                    problem = self._suspicious(df, first_try=attempt == 0)
+                    if not problem and not self._tables_in(sql, src.dialect):
+                        problem = "The query does not read any table. Answer from the data, not with constants."
                     turn.sql, turn.df = sql, df
                     if not problem or attempt == config.MAX_REPAIRS:
                         turn.attempts.append({"sql": sql, "problem": problem or ""})
@@ -177,12 +194,16 @@ class Analyst:
         return False
 
     @staticmethod
-    def _suspicious(df: pd.DataFrame) -> str | None:
+    def _suspicious(df: pd.DataFrame, first_try: bool = True) -> str | None:
         if df.empty:
             return "The query returned no rows. Check text values (spelling/case) and date ranges."
         nums = df.select_dtypes("number")
         if len(nums.columns) and nums.isna().all().all():
             return "All numeric results are NULL. Check joins, filters and column choice."
+        # a single 0 (count/sum) is often a wrong filter or date format; check once, then accept a real zero
+        if first_try and df.shape == (1, 1) and len(nums.columns) and nums.iloc[0, 0] == 0:
+            return ("The result is 0. Check that text values, date formats and date comparisons match the data "
+                    "(e.g. compare a timestamp's date part, not the full timestamp). If 0 is really correct, keep the query.")
         return None
 
     @staticmethod
