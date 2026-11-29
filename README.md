@@ -9,6 +9,9 @@ NLP Course Project, Fall 2026 · **Project 4: Voice Data Analyst**
 
 📄 **Project report (modules, setup, technical details, Critical Analysis): [docs/REPORT.md](docs/REPORT.md)**
 
+🎬 **Demo video (2:50): [docs/demo.mp4](docs/demo.mp4)**. On the file page, click "View raw" or the download button to
+play it.
+
 ## 1. Group members
 
 | Name | Registration number |
