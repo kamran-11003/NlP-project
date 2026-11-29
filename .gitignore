@@ -9,3 +9,4 @@ data/funnel/
 data/*.db
 data/uploaded/
 eval/audio/
+*.mp4
