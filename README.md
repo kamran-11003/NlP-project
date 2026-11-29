@@ -7,6 +7,8 @@ Dangerous requests are refused.
 
 NLP Course Project, Fall 2026 · **Project 4: Voice Data Analyst**
 
+📄 **Project report (modules, setup, technical details, Critical Analysis): [docs/REPORT.md](docs/REPORT.md)**
+
 ## 1. Group members
 
 | Name | Registration number |
