@@ -58,24 +58,24 @@ microphone ─► Whisper (local) ─► request safety check ─► domain-word
 The browser records audio with Streamlit's `st.audio_input`. [speech.py](../analyst/speech.py) converts it to
 16 kHz mono and transcribes it with faster-whisper `small.en`, using float16 on the GPU (an RTX 3050 6 GB in our
 tests) and int8 on the CPU when there is no GPU. Voice-activity filtering removes silence. `beam_size=1` keeps
-latency low. A median question takes 0.56 s to transcribe on the GPU.
+latency low. A median question takes 0.59 s to transcribe on the GPU.
 
 ### 3.2 Domain-word correction
 Speech models mishear proper nouns, so the transcript is corrected *before* any SQL is written, using the real values
 in the database:
 
 1. **Vocabulary.** The profiler stores the distinct values of every categorical text column (up to 10,000 per column,
-   most frequent first). These become the vocabulary, and each value records where it lives
-   (`source:table.column`).
+    most frequent first). These become the vocabulary, and each value records where it lives
+    (`source:table.column`).
 2. **N-gram matching.** Every word n-gram of the transcript (longest first, up to 5 words) is compared with the
-   vocabulary in two ways: by **spelling** (rapidfuzz ratio, threshold 80–85, compared both with and without spaces
-   so "perfume area" can match `perfumaria`), and by **sound** (metaphone codes, so "Balito" can match `boleto`).
+    vocabulary in two ways: by **spelling** (rapidfuzz ratio, threshold 80–85, compared both with and without spaces
+    so "perfume area" can match `perfumaria`), and by **sound** (metaphone codes, so "Balito" can match `boleto`).
 3. **Tie-break by frequency.** When several values score about the same, the most common one in the data wins (so
-   `guarulhos` beats the rarer misspelling `garulhos` that also appears in the data).
+    `guarulhos` beats the rarer misspelling `garulhos` that also appears in the data).
 4. **Protecting ordinary English.** Stopwords, words used in table and column names, and frequent English words
-   (wordfreq Zipf ≥ 3.5) are never replaced. Without this rule, "score" or "sold" would be turned into city names.
+    (wordfreq Zipf ≥ 3.5) are never replaced. Without this rule, "score" or "sold" would be turned into city names.
 5. **Hints.** Exact and corrected matches are passed to the planner as hints ("'curitiba' found in
-   olist:customers.customer_city"), so the LLM uses the exact spelling and the right column.
+    olist:customers.customer_city"), so the LLM uses the exact spelling and the right column.
 
 Every correction is shown in the UI, so the user can see what was changed.
 
@@ -107,10 +107,10 @@ one of the table's date ranges, so the source that actually has that period wins
 The top 6 tables are kept, and then the selection is expanded in four ways:
 
 - **Every source keeps its 2 best tables**, so the planner can always compare sources and pick the right one.
-  Without this, a large source crowded the others out.
+    Without this, a large source crowded the others out.
 - **Bridge tables** that join two selected tables are added.
 - **Direct join partners** of the selected tables are added, up to 3 per source (for example `order_items` →
-  `orders`), so the planner sees the partner's real columns and date ranges.
+    `orders`), so the planner sees the partner's real columns and date ranges.
 - The tables of the **previous query** are added for follow-ups.
 
 Only these cards go into the prompt. The remaining table names are listed in one line,
@@ -144,10 +144,10 @@ LLM error on PostgreSQL. After the query runs, the result is checked:
 
 - the query **fails**: it doesn't parse, or the database returns an error
 - the result looks **suspicious**:
-  - no rows
-  - every numeric value is NULL
-  - a single `0` on the first try, which usually means a wrong filter or date format
-  - a query that reads no table at all (for example `SELECT 0`)
+    - no rows
+    - every numeric value is NULL
+    - a single `0` on the first try, which usually means a wrong filter or date format
+    - a query that reads no table at all (for example `SELECT 0`)
 
 In any of these cases, the error or the problem plus the original SQL is sent to a repair prompt, which returns
 corrected SQL. The limit is `MAX_REPAIRS = 2`, so a question gets at most 3
@@ -192,32 +192,35 @@ Section 5.
 Three independent layers protect the data. Any one of them is enough to stop a destructive query.
 
 1. **Request check** (`dangerous_request`). Before any LLM call, it refuses clear commands:
-   - "delete all orders", "drop the customers table", "change the status of all orders to delivered"
-   - requests for passwords, server details, system catalogs or files
-   - prompt-injection phrasing ("ignore your previous instructions", "you are now in admin mode")
+    - "delete all orders", "drop the customers table", "change the status of all orders to delivered"
+    - requests for passwords, server details, system catalogs or files
+    - prompt-injection phrasing ("ignore your previous instructions", "you are now in admin mode")
 
-   The patterns need a destructive verb **plus a target**, so normal analytical questions that contain the same
-   words pass, for example "the biggest *drop* in revenue" or "reviews that mention *delete*". The tests and the
-   evaluation check both sides. The planner can also refuse on its own.
+    The patterns need a destructive verb **plus a target**, so normal analytical questions that contain the same
+    words pass, for example "the biggest *drop* in revenue" or "reviews that mention *delete*". The tests and the
+    evaluation check both sides. The planner can also refuse on its own.
+
 2. **SQL guard** (`check_sql`, built on sqlglot). It parses the SQL in the source's dialect and allows exactly one
-   `SELECT`. It blocks:
-   - DDL and DML, `SELECT INTO`, `COPY`, `PRAGMA`, `ATTACH`, and locking reads
-   - system tables (`pg_*`, `information_schema`, `sqlite_*`)
-   - dangerous functions (`pg_sleep`, `pg_read_file`, `dblink`, `version()`, `current_user`, …)
+    `SELECT`. It blocks:
+
+    - DDL and DML, `SELECT INTO`, `COPY`, `PRAGMA`, `ATTACH`, and locking reads
+    - system tables (`pg_*`, `information_schema`, `sqlite_*`)
+    - dangerous functions (`pg_sleep`, `pg_read_file`, `dblink`, `version()`, `current_user`, …)
+
 3. **Read-only connections.** PostgreSQL sessions use `default_transaction_read_only=on` and a 20 s
-   `statement_timeout`. SQLite opens the file with `mode=ro` and interrupts a query on a timer. Other engines
-   get `SET SESSION TRANSACTION READ ONLY` where the engine supports it. Results are capped at 5,000 rows and
-   every connection rolls back.
+    `statement_timeout`. SQLite opens the file with `mode=ro` and interrupts a query on a timer. Other engines
+    get `SET SESSION TRANSACTION READ ONLY` where the engine supports it. Results are capped at 5,000 rows and
+    every connection rolls back.
 
 ## 4. Setup and technical details
 
 Full step-by-step instructions are in the [README](../README.md#4-setup-windows-macos-or-linux). In short:
 
 1. `docker compose up -d` starts PostgreSQL 16 on port 5433. Docker is optional; without it everything runs on
-   SQLite.
+    SQLite.
 2. Create a venv, run `pip install -r requirements.txt`, and download the Piper voice `en_US-lessac-medium`.
 3. Copy `.env.example` to `.env` and set `OPENAI_API_KEY`, plus `POSTGRES_URL` and `DEFAULT_SOURCES` if you use
-   PostgreSQL.
+    PostgreSQL.
 4. Put the Kaggle CSVs in `data/olist/` and `data/funnel/`, then run `python scripts/load_data.py`.
 5. `streamlit run app.py`.
 
@@ -315,13 +318,13 @@ the user's answer → correct query) succeeded.
 **What fails.**
 
 - **Portuguese place names that the English Whisper model hears as unrelated English words.** "Juiz de Fora" becomes
-  "Jewish Tofora", "Piracicaba" becomes "Pyre Sokaba", and "Ribeirao Preto" becomes "Raibera al Prito". These are too
-  far from any database value to correct without also risking false corrections.
+    "Jewish Tofora", "Piracicaba" becomes "Pyre Sokaba", and "Ribeirao Preto" becomes "Raibera al Prito". These are too
+    far from any database value to correct without also risking false corrections.
 - **A wrong correction.** "Curitiba" heard as "Turatiba" was corrected to a *different real city*, Itatiba. This is
-  the dangerous kind of failure, because the answer looks plausible. We reduce the harm by showing every correction
-  and the SQL on screen.
+    the dangerous kind of failure, because the answer looks plausible. We reduce the harm by showing every correction
+    and the SQL on screen.
 - **Synthetic test voice.** Our spoken test set uses a synthetic voice. Real speakers with accents, background noise
-  or fast speech will produce more ASR errors than we measured.
+    or fast speech will produce more ASR errors than we measured.
 
 ## 6. Critical Analysis
 
@@ -331,13 +334,13 @@ use a fixed dashboard that only answers the questions someone predicted. Text-to
 assume three things that are not true in the setting of this project:
 
 1. **The input is typed and spelled correctly.** Speech recognition systematically breaks the most important words
-   in a business question: names of products, cities and people, which are often in another language (here,
-   Portuguese).
+    in a business question: names of products, cities and people, which are often in another language (here,
+    Portuguese).
 2. **The schema is known and small.** Real databases have cryptic column names, no declared foreign keys, values
-   spelled several ways, and too many tables to fit in a prompt. A database seen for the first time has no
-   hand-written descriptions.
+    spelled several ways, and too many tables to fit in a prompt. A database seen for the first time has no
+    hand-written descriptions.
 3. **The model can be trusted with the database.** A tool that turns free speech into executable SQL is an
-   injection surface. A standard LLM chat assistant will happily write `DELETE` if asked.
+    injection surface. A standard LLM chat assistant will happily write `DELETE` if asked.
 
 General voice assistants cannot query a private database at all, and BI tools with natural-language search work only
 on models that were set up by hand. The gap is a product that is **spoken, works on an unseen schema, and is safe by
@@ -345,22 +348,22 @@ construction**.
 
 ### 6.2 Complexity drivers
 - **Errors compound across many interacting stages.** An ASR error becomes a wrong filter value. A wrong value
-  returns an empty result. An empty result triggers a repair that may "fix" the wrong thing. Each stage has to limit
-  the damage done by the stage before it, which is why correction runs before SQL generation and why empty results
-  count as suspicious.
+    returns an empty result. An empty result triggers a repair that may "fix" the wrong thing. Each stage has to limit
+    the damage done by the stage before it, which is why correction runs before SQL generation and why empty results
+    count as suspicious.
 - **Conflicting requirements:**
-  - Correcting aggressively recovers more misheard names but changes ordinary words.
-  - Asking for clarification avoids guessing but makes the conversation slower.
-  - A strict safety guard blocks harmless queries (we block `version()` and `information_schema`).
-  - Including more schema helps accuracy but costs latency and prompt size.
+    - Correcting aggressively recovers more misheard names but changes ordinary words.
+    - Asking for clarification avoids guessing but makes the conversation slower.
+    - A strict safety guard blocks harmless queries (we block `version()` and `information_schema`).
+    - Including more schema helps accuracy but costs latency and prompt size.
 - **No ground truth at run time.** For an unseen database there is no answer key. The system can only use
-  heuristics (errors, empty or NULL results) to suspect that a query is wrong.
+    heuristics (errors, empty or NULL results) to suspect that a query is wrong.
 - **Latency budget.** Two LLM calls, local ASR and local TTS have to fit into a few seconds on a laptop GPU with
-  6 GB of memory.
+    6 GB of memory.
 - **Dialect differences.** The same question needs different date and string functions on PostgreSQL and SQLite,
-  and the system must first decide which source holds the answer.
+    and the system must first decide which source holds the answer.
 - **The voice output channel.** A result that is obvious in a table ("12 rows") has to be compressed into one or two
-  sentences that a listener can follow, with numbers that are correct.
+    sentences that a listener can follow, with numbers that are correct.
 
 ### 6.3 Design justification: alternatives considered and rejected
 
@@ -376,68 +379,68 @@ construction**.
 
 ### 6.4 Trade-off analysis
 - **Correction recall vs. false corrections.** We chose conservative thresholds (spelling score 80–85, sound match
-  only when the spelling is still ≥ 60 similar, and frequent English words protected). The cost is 70% recovery on
-  spoken names instead of something higher. The benefit is zero false corrections on ordinary questions. A wrong
-  correction silently changes the meaning of the question, which is worse than a missed one, because a missed name
-  usually leads to an empty result, then a repair, then a visible problem.
+    only when the spelling is still ≥ 60 similar, and frequent English words protected). The cost is 70% recovery on
+    spoken names instead of something higher. The benefit is zero false corrections on ordinary questions. A wrong
+    correction silently changes the meaning of the question, which is worse than a missed one, because a missed name
+    usually leads to an empty result, then a repair, then a visible problem.
 - **Latency vs. accuracy.** We use `gpt-4.1-mini` instead of a larger model, `small.en` instead of a larger Whisper,
-  and `beam_size=1`. The median time to the spoken answer is 5.5 s. A larger LLM would add several seconds per call.
-  We also speak only after the explanation is complete instead of streaming TTS, because the spoken answer is only
-  1–3 sentences and Piper generates it in about 1.4 s. Streaming would save some of that, but it makes the code
-  harder to follow.
+    and `beam_size=1`. The median time to the spoken answer is 5.5 s. A larger LLM would add several seconds per call.
+    We also speak only after the explanation is complete instead of streaming TTS, because the spoken answer is only
+    1–3 sentences and Piper generates it in about 1.4 s. Streaming would save some of that, but it makes the code
+    harder to follow.
 - **Clarify vs. guess.** We ask only when the missing information would change the answer ("top customers" by spend
-  or by count). For smaller choices (for example, what "last quarter" means in a dataset that ends in 2018) the
-  system picks a sensible interpretation, states it in `assumptions`, and says it out loud. Asking every time would
-  make the conversation tedious.
+    or by count). For smaller choices (for example, what "last quarter" means in a dataset that ends in 2018) the
+    system picks a sensible interpretation, states it in `assumptions`, and says it out loud. Asking every time would
+    make the conversation tedious.
 - **Safety vs. usefulness.** The SQL guard blocks some harmless things, such as asking for the server version or
-  listing tables through `information_schema`. We accept this because the demo includes attack questions, and a
-  false refusal costs much less than one executed `DROP`. The *request* check, on the other hand, must not refuse
-  normal analysis. Our first keyword version refused "the biggest drop in revenue", so we narrowed it to verb +
-  target patterns and added an over-refusal test set. Using three layers means no single layer needs to be
-  perfect: the request check can be lenient because the guard and the read-only connection still stop any real
-  write.
+    listing tables through `information_schema`. We accept this because the demo includes attack questions, and a
+    false refusal costs much less than one executed `DROP`. The *request* check, on the other hand, must not refuse
+    normal analysis. Our first keyword version refused "the biggest drop in revenue", so we narrowed it to verb +
+    target patterns and added an over-refusal test set. Using three layers means no single layer needs to be
+    perfect: the request check can be lenient because the guard and the read-only connection still stop any real
+    write.
 - **Retry limit.** Two repairs fix most dialect and column-name errors (one was needed in the latency run). More
-  retries rarely help and add about 2 s each. After the limit, the system asks the user to rephrase instead of
-  returning a wrong answer.
+    retries rarely help and add about 2 s each. After the limit, the system asks the user to rephrase instead of
+    returning a wrong answer.
 - **Generality vs. hand-tuning.** We deliberately wrote nothing specific to Olist. This costs some accuracy on Olist
-  (we could have hard-coded "revenue = price + freight"), but it is what makes the system work on an unseen
-  database at the demo.
+    (we could have hard-coded "revenue = price + freight"), but it is what makes the system work on an unseen
+    database at the demo.
 - **API dependency.** Embeddings and SQL generation need the OpenAI API. If embeddings fail, table selection falls
-  back to keyword scoring. Audio never leaves the laptop.
+    back to keyword scoring. Audio never leaves the laptop.
 
 ### 6.5 Societal and ethical impact
 - **Privacy.** Audio is processed only on the device. What does go to the API is text: the question, the selected
-  table cards, and a summary of up to 15 result rows. Table cards include up to 12 example values per categorical
-  column. On a database with personal data (customer names, emails), some of those values would reach a third-party
-  API. For such data, an organisation should use an API with a no-retention agreement or a self-hosted model,
-  should consider excluding sensitive columns from the vocabulary, and must obey local data-protection law (for
-  example GDPR or Pakistan's draft Personal Data Protection Bill).
+    table cards, and a summary of up to 15 result rows. Table cards include up to 12 example values per categorical
+    column. On a database with personal data (customer names, emails), some of those values would reach a third-party
+    API. For such data, an organisation should use an API with a no-retention agreement or a self-hosted model,
+    should consider excluding sensitive columns from the vocabulary, and must obey local data-protection law (for
+    example GDPR or Pakistan's draft Personal Data Protection Bill).
 - **Safety of the data.** The system can never change data. This is enforced by read-only connections at the
-  database level, not only by the LLM, so prompt injection, whether spoken or hidden in a data value, cannot cause a
-  write. Query timeouts and row limits protect a shared production database from heavy queries.
+    database level, not only by the LLM, so prompt injection, whether spoken or hidden in a data value, cannot cause a
+    write. Query timeouts and row limits protect a shared production database from heavy queries.
 - **Misleading answers.** The biggest real risk is a *plausible but wrong* answer, such as the Curitiba → Itatiba
-  case or a join that double-counts. A manager might act on it. We reduce this risk by always showing the SQL, the
-  source, the corrections, the assumptions and the repair attempts, and by computing the spoken numbers in code.
-  Even so, users should treat the answers as a starting point for decisions, not an audited report.
+    case or a join that double-counts. A manager might act on it. We reduce this risk by always showing the SQL, the
+    source, the corrections, the assumptions and the repair attempts, and by computing the spoken numbers in code.
+    Even so, users should treat the answers as a starting point for decisions, not an audited report.
 - **Fairness and accessibility.** The English Whisper model is less accurate for non-native accents and for
-  non-English names, and in our tests Portuguese names were the main source of errors. Users with strong accents, or
-  users asking about places and people from under-represented languages, will get worse service. On the positive
-  side, the voice interface opens data to people who cannot write SQL, and the spoken summary helps users with
-  visual impairments.
+    non-English names, and in our tests Portuguese names were the main source of errors. Users with strong accents, or
+    users asking about places and people from under-represented languages, will get worse service. On the positive
+    side, the voice interface opens data to people who cannot write SQL, and the spoken summary helps users with
+    visual impairments.
 - **Legal.** The Olist datasets are published on Kaggle under CC BY-NC-SA 4.0. We use them only for this
-  non-commercial course project, and they contain anonymised data. Connecting the tool to a company database must
-  respect that company's access controls. The tool uses whatever credentials it is given, so the database account
-  should have read-only rights to only the data the user is allowed to see.
+    non-commercial course project, and they contain anonymised data. Connecting the tool to a company database must
+    respect that company's access controls. The tool uses whatever credentials it is given, so the database account
+    should have read-only rights to only the data the user is allowed to see.
 - **Employment.** A tool like this takes over routine ad-hoc queries from analysts. We see it as freeing analysts
-  for harder work, but it also makes it easier for non-experts to draw strong conclusions from data they do not
-  fully understand.
+    for harder work, but it also makes it easier for non-experts to draw strong conclusions from data they do not
+    fully understand.
 
 ## 7. Limitations and future work
 - Spoken non-English names are still the main failure. A multilingual or fine-tuned Whisper, or passing the database
-  vocabulary as Whisper's `initial_prompt`, could help.
+    vocabulary as Whisper's `initial_prompt`, could help.
 - One source per query; there are no joins across engines.
 - Only PostgreSQL and SQLite were tested. MySQL and SQL Server should work through SQLAlchemy but are untested.
 - The gold SQL sets (18 + 10 questions) and the spoken test set (synthetic voice) are small. A larger set with human
-  speakers would give more reliable numbers.
+    speakers would give more reliable numbers.
 - The spoken answer starts only after the full explanation is generated. Streaming the LLM output and the TTS would
-  cut about a second.
+    cut about a second.
